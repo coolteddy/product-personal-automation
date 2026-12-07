@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!pyproject.toml
+!src/
+!src/personal_automation/
+!src/personal_automation/*.py
+**/.env*
+**/*.key
+**/*.pem
+**/*.db
+**/*.sqlite*
+**/__pycache__/
