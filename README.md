@@ -41,9 +41,11 @@ GitHub Actions tests the code and validates Docker builds. Version tags publish
 an image to GHCR for both AMD64 and ARM64. Use `compose.yaml` for local builds
 and `compose.release.yaml` to run the published version.
 
-To upgrade, change the image tag in `compose.release.yaml` to the published
-version you want, then rerun the `up` command above. `--pull always` checks
-GHCR for the tag you selected.
+To upgrade, set `AUTOMATION_IMAGE_TAG=v0.1.1` in your local `.env`, substituting
+the published version you want. Run
+`docker compose -f compose.release.yaml config --images` to check the selected
+image, then rerun the `up` command above. If the setting is blank or omitted,
+Compose uses the default version in `compose.release.yaml`.
 
 Use the same Compose project name to keep your SQLite volume when switching
 between the two Compose files. Running both from the same checkout uses the

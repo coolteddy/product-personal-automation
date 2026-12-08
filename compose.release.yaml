@@ -1,6 +1,6 @@
 services:
   automation:
-    image: ghcr.io/coolteddy/product-personal-automation:v0.1.0
+    image: ghcr.io/coolteddy/product-personal-automation:${AUTOMATION_IMAGE_TAG:-v0.1.0}
     env_file:
       - .env
     init: true
