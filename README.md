@@ -18,7 +18,37 @@ ruff check src tests
 mypy
 ```
 
-See the [learning guide](docs/python-learning-guide.md) for local mock service settings. Container and public CI work is planned.
+See the [learning guide](docs/python-learning-guide.md) for the Python walkthrough.
+
+## Run a published release
+
+Copy [`.env.example`](.env.example) to `.env` if you haven't created one yet.
+Fill in your Telegram bot token, authorised user ID, and authorised chat ID.
+Keep `.env` private.
+
+```sh
+docker compose -f compose.release.yaml up -d --pull always
+docker compose -f compose.release.yaml ps
+```
+
+Send `/status` to your bot to check that it replies. To simulate a drive, send
+`/mock parked`, `/mode loan`, `/mock driving`, and `/mock parked` in order.
+Leave the end alert unacknowledged to see a reminder after about 60 seconds.
+Tap **Acknowledge** on the alert or reminder to stop repeats. Send `/mode normal`
+when you're done.
+
+GitHub Actions tests the code and validates Docker builds. Version tags publish
+an image to GHCR for both AMD64 and ARM64. Use `compose.yaml` for local builds
+and `compose.release.yaml` to run the published version.
+
+To upgrade, change the image tag in `compose.release.yaml` to the published
+version you want, then rerun the `up` command above. `--pull always` checks
+GHCR for the tag you selected.
+
+Use the same Compose project name to keep your SQLite volume when switching
+between the two Compose files. Running both from the same checkout uses the
+same project name by default. If you rename or move the checkout, pass the
+original name with `docker compose -p <original-project-name>`.
 
 ## Phase 1 scope
 
@@ -27,8 +57,7 @@ See the [learning guide](docs/python-learning-guide.md) for local mock service s
 - Durable transition, alert, retry, acknowledgement, and Telegram update state.
 - Authorisation of both Telegram user ID and chat ID.
 - UTC storage and scheduling, with `Europe/London` display times.
-- Automated tests and portable containers for macOS, Ubuntu, `linux/amd64`, and
-  `linux/arm64` after Stage 2 approval.
+- Automated tests and Docker images for `linux/amd64` and `linux/arm64`.
 - No credentials, personal identifiers, vehicle identifiers, real locations,
   or infrastructure details in source control or public CI.
 

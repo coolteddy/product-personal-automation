@@ -1,0 +1,11 @@
+services:
+  automation:
+    image: ghcr.io/coolteddy/product-personal-automation:v0.1.0
+    env_file:
+      - .env
+    init: true
+    restart: unless-stopped
+    volumes:
+      - automation-data:/data
+volumes:
+  automation-data:
