@@ -90,16 +90,16 @@ class SQLiteStore:
         with self.transaction() as db:
             db.execute("UPDATE preferences SET telegram_offset=?", (offset,))
 
-    def monitor_day(self) -> str | None:
-        """Return the London date explicitly enabled by the operator."""
+    def monitoring_enabled(self) -> bool:
+        """Read the manual setting, ignoring legacy date-based sessions."""
         with self.transaction() as db:
-            return db.execute("SELECT enabled_day FROM monitor").fetchone()[0]
+            return db.execute("SELECT enabled_day FROM monitor").fetchone()[0] == "manual"
 
-    def set_monitor_day(self, day: str | None, event_id: str, now: datetime) -> None:
+    def set_monitoring(self, enabled: bool, event_id: str, now: datetime) -> None:
         """Save a manual start or stop once for each Telegram command."""
         with self.transaction() as db:
             if db.execute("INSERT OR IGNORE INTO events VALUES (?, ?)", (event_id, now.isoformat())).rowcount:
-                db.execute("UPDATE monitor SET enabled_day=?", (day,))
+                db.execute("UPDATE monitor SET enabled_day=?", ("manual" if enabled else None,))
 
     def record_poll_health(self, fresh: bool, now: datetime) -> None:
         """Track consecutive failures and enqueue an outage warning atomically."""

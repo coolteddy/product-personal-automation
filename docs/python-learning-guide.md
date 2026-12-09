@@ -8,10 +8,10 @@ when data is unavailable. `TeslaPollingSource` implements it with one
 read-only HTTPS request. A future streaming adapter can feed timestamped
 samples into the same drive tracker and manage its own connection health.
 
-[`monitoring_active()` and `poll_once()`](../src/personal_automation/polling.py)
-check the London date and time and process one observation. An authorised
-`/monitor on` enables today's session before 18:00, and `/monitor off`
-stops it. A warning queued during monitoring can still be delivered afterward.
+[`poll_once()`](../src/personal_automation/polling.py) processes one observation.
+An authorised `/monitor on` enables polling at any hour, and `/monitor off`
+stops it. The setting is saved in SQLite across restarts. A warning queued
+during monitoring can still be delivered afterward.
 A timeout or stale sample counts as a failure. A fresh reading in Drive or
 Reverse without confirmed motion preserves an open journey, but starting a
 journey requires a nonzero speed reading.

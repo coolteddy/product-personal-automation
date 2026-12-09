@@ -325,10 +325,9 @@ and Google Nest remain in the backlog.
 
 ### Phase 2 polling trial
 
-- Poll Tesla from OCI every 60 seconds during 09:00–18:00 Europe/London after
-  an authorised `/monitor on`. Monitoring is off by default. `/monitor off`
-  stops the session early, and an enabled date never rolls over to the next
-  day. Avoid wake commands.
+- Poll Tesla from OCI every 60 seconds after an authorised `/monitor on`.
+  Monitoring is off by default and stays enabled across midnight and service
+  restarts until `/monitor off`. Avoid wake commands.
   Measure movement-alert latency against a two-minute target. Polling can
   miss brief movement between checks or during an outage.
 - Alert on the first fresh reading that confirms movement. Keep the existing

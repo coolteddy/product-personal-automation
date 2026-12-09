@@ -11,7 +11,7 @@ from .config import Settings
 from .database import SQLiteStore
 from .domain import OperationalMode, VehicleState
 from .mock_source import mock_sample
-from .polling import london_day, monitoring_active, poll_once
+from .polling import poll_once
 from .telegram import TelegramClient, TelegramError
 from .vehicle_source import TeslaPollingSource
 
@@ -78,19 +78,15 @@ def handle_update(update: dict, store: SQLiteStore, client: TelegramClient,
         recording = "on" if state["recording"] else "off"
         response = f"Mode: {state['mode']}\nPersonal recording: {recording}\nState: {latest}"
         if settings.tesla_token:
-            active = monitoring_active(store.monitor_day(), now)
+            active = store.monitoring_enabled()
             response += f"\nTesla polling: {'on' if active else 'off'}"
     elif words in (["/monitor", "on"], ["/monitor", "off"]):
         if not settings.tesla_token:
             response = "Tesla polling is not configured."
-        elif words[1] == "off":
-            store.set_monitor_day(None, event_id, now)
-            response = "Tesla polling stopped."
-        elif monitoring_active(london_day(now), now):
-            store.set_monitor_day(london_day(now), event_id, now)
-            response = "Tesla polling enabled until 18:00 London time."
         else:
-            response = "Start polling between 09:00 and 18:00 London time."
+            enabled = words[1] == "on"
+            store.set_monitoring(enabled, event_id, now)
+            response = "Tesla polling enabled." if enabled else "Tesla polling stopped."
     elif words in (["/mode", "normal"], ["/mode", "loan"]):
         mode = OperationalMode.NORMAL if words[1] == "normal" else OperationalMode.LOAN_MONITORING
         response = store.set_preferences(now, mode=mode, event_id=event_id)
@@ -128,7 +124,7 @@ def run(settings: Settings) -> None:
     poll_after = next_cleanup
     while True:
         now = utc_now()
-        if source and now >= next_vehicle_poll and monitoring_active(store.monitor_day(), now):
+        if source and now >= next_vehicle_poll and store.monitoring_enabled():
             poll_once(source, store, utc_now)
             next_vehicle_poll = now + timedelta(seconds=60)
         if source:

@@ -14,7 +14,7 @@ from personal_automation.app import handle_update
 from personal_automation.config import Settings
 from personal_automation.database import SQLiteStore
 from personal_automation.domain import TelemetrySample, VehicleState
-from personal_automation.polling import monitoring_active, poll_once
+from personal_automation.polling import poll_once
 
 NOW = datetime(2026, 7, 1, 10, tzinfo=UTC)
 
@@ -48,23 +48,37 @@ def test_poll_timestamp_ahead(tmp_path, ahead, accepted):
 
 
 def test_manual_monitoring(tmp_path):
-    """Require explicit activation, respect London hours and allow early stop."""
+    """Start after hours, persist overnight and stop on command."""
     path = tmp_path / "history.db"
     settings = Settings("123:synthetic", 11, 22, path, 120, 90, 30, False, "synthetic", "synthetic")
     store = SQLiteStore(path)
     client = FakeTelegram()
     request = {"update_id": 1, "message": {"text": "/monitor on", "from": {"id": 99}, "chat": {"id": 22}}}
-    handle_update(request, store, client, settings, NOW)
-    assert store.monitor_day() is None
+    after_hours = NOW.replace(hour=20, minute=6)
+    handle_update(request, store, client, settings, after_hours)
+    assert not store.monitoring_enabled()
     request["message"]["from"]["id"] = 11
-    handle_update(request, store, client, settings, NOW)
-    assert monitoring_active(SQLiteStore(path).monitor_day(), NOW)
-    assert not monitoring_active(store.monitor_day(), NOW.replace(hour=17))
-    assert not monitoring_active(store.monitor_day(), NOW + timedelta(days=1))
+    handle_update(request, store, client, settings, after_hours)
+    assert store.monitoring_enabled()
+    assert client.calls[-1][1]["text"] == "Tesla polling enabled."
+    store = SQLiteStore(path)
+    next_day = after_hours + timedelta(hours=5)
     request["update_id"] = 2
+    request["message"]["text"] = "/status"
+    handle_update(request, store, client, settings, next_day)
+    assert "Tesla polling: on" in client.calls[-1][1]["text"]
+    request["update_id"] = 3
     request["message"]["text"] = "/monitor off"
-    handle_update(request, store, client, settings, NOW)
-    assert store.monitor_day() is None
+    handle_update(request, store, client, settings, next_day)
+    assert not SQLiteStore(path).monitoring_enabled()
+
+
+def test_legacy_monitor_date_does_not_start_polling(tmp_path):
+    """An old scheduled session stays off until manually enabled again."""
+    store = SQLiteStore(tmp_path / "history.db")
+    with store.transaction() as db:
+        db.execute("UPDATE monitor SET enabled_day='2026-07-01'")
+    assert not store.monitoring_enabled()
 
 
 def test_parked_outage_and_recovery(tmp_path):
@@ -162,16 +176,17 @@ def test_tesla_adapter_uses_read_only_request(monkeypatch, speed, gear, state, i
     assert sample.observed_at == NOW
 
 
-def test_worker_delivers_queued_warning_after_window(tmp_path, monkeypatch):
+def test_worker_delivers_queued_warning_after_stop(tmp_path, monkeypatch):
     """A completed session makes no vehicle requests but can deliver a queued warning."""
     path = tmp_path / "history.db"
     store = SQLiteStore(path)
     closing = NOW.replace(hour=17)
     before_close = closing - timedelta(seconds=10)
-    store.set_monitor_day("2026-07-01", "monitor", before_close)
+    store.set_monitoring(True, "monitor-on", before_close)
     store.process(TelemetrySample("moving", before_close, VehicleState.DRIVING), before_close, live=True)
     store.record_poll_health(False, before_close)
     store.record_poll_health(False, before_close)
+    store.set_monitoring(False, "monitor-off", closing)
 
     class EndingTelegram(FakeTelegram):
         """Stop the worker when it next reads Telegram updates."""
@@ -186,8 +201,8 @@ def test_worker_delivers_queued_warning_after_window(tmp_path, monkeypatch):
         """Fail the test if the worker attempts a vehicle poll."""
 
         def read(self):
-            """Reject any attempt to read outside the monitoring window."""
-            pytest.fail("Vehicle polling must stop at 18:00 London time")
+            """Reject any attempt to poll after a manual stop."""
+            pytest.fail("Vehicle polling must stop after /monitor off")
 
     client = EndingTelegram()
     monkeypatch.setattr(app, "TelegramClient", lambda _: client)
@@ -198,3 +213,6 @@ def test_worker_delivers_queued_warning_after_window(tmp_path, monkeypatch):
         app.run(settings)
     assert any("Lost contact" in payload["text"] for _, payload in client.calls)
     assert store.due_warning(closing) is None
+    with store.transaction() as db:
+        drive, = db.execute("SELECT ended FROM drives").fetchall()
+    assert drive["ended"] is None
