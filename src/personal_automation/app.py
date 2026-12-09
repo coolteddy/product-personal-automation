@@ -6,12 +6,14 @@ from datetime import UTC, datetime, timedelta
 from time import sleep
 from typing import Any
 
-from .alerting import dispatch_once
+from .alerting import dispatch_once, dispatch_warning
 from .config import Settings
 from .database import SQLiteStore
 from .domain import OperationalMode, VehicleState
 from .mock_source import mock_sample
+from .polling import london_day, monitoring_active, poll_once
 from .telegram import TelegramClient, TelegramError
+from .vehicle_source import TeslaPollingSource
 
 LOG = logging.getLogger(__name__)
 
@@ -49,9 +51,11 @@ def handle_update(update: dict, store: SQLiteStore, client: TelegramClient,
             isinstance(message, dict)
             and allowed(callback, message, settings)
             and isinstance(data, str)
-            and re.fullmatch(r"ack:v1:[0-9a-f]{32}", data)
         ):
-            response = store.acknowledge(data.removeprefix("ack:v1:"), now).capitalize()
+            if re.fullmatch(r"ack:v1:[0-9a-f]{32}", data):
+                response = store.acknowledge(data.removeprefix("ack:v1:"), now).capitalize()
+            elif re.fullmatch(r"outage:v1:[0-9a-f]{32}", data):
+                response = store.acknowledge_warning(data.removeprefix("outage:v1:")).capitalize()
         if isinstance(callback.get("id"), str):
             reply(client, "answerCallbackQuery", callback_query_id=callback["id"], text=response)
         return
@@ -73,12 +77,29 @@ def handle_update(update: dict, store: SQLiteStore, client: TelegramClient,
             latest = VehicleState.UNKNOWN
         recording = "on" if state["recording"] else "off"
         response = f"Mode: {state['mode']}\nPersonal recording: {recording}\nState: {latest}"
+        if settings.tesla_token:
+            active = monitoring_active(store.monitor_day(), now)
+            response += f"\nTesla polling: {'on' if active else 'off'}"
+    elif words in (["/monitor", "on"], ["/monitor", "off"]):
+        if not settings.tesla_token:
+            response = "Tesla polling is not configured."
+        elif words[1] == "off":
+            store.set_monitor_day(None, event_id, now)
+            response = "Tesla polling stopped."
+        elif monitoring_active(london_day(now), now):
+            store.set_monitor_day(london_day(now), event_id, now)
+            response = "Tesla polling enabled until 18:00 London time."
+        else:
+            response = "Start polling between 09:00 and 18:00 London time."
     elif words in (["/mode", "normal"], ["/mode", "loan"]):
         mode = OperationalMode.NORMAL if words[1] == "normal" else OperationalMode.LOAN_MONITORING
         response = store.set_preferences(now, mode=mode, event_id=event_id)
     elif words in (["/recording", "on"], ["/recording", "off"]):
         response = store.set_preferences(now, recording=words[1] == "on", event_id=event_id)
     elif len(words) == 2 and words[0] == "/mock":
+        if settings.tesla_token:
+            reply(client, "sendMessage", chat_id=settings.chat_id, text="Mock commands are disabled in Tesla mode.")
+            return
         try:
             mock_state = VehicleState(words[1].upper())
         except ValueError:
@@ -88,6 +109,8 @@ def handle_update(update: dict, store: SQLiteStore, client: TelegramClient,
             response = f"Mock state: {mock_state}"
     elif words == ["/help"]:
         response = "/mock parked|driving|unknown\n/mode normal|loan\n/recording on|off\n/status"
+        if settings.tesla_token:
+            response = "/monitor on|off\n/status"
     else:
         return
     reply(client, "sendMessage", chat_id=settings.chat_id, text=response)
@@ -98,11 +121,18 @@ def run(settings: Settings) -> None:
     store = SQLiteStore(settings.database, stale_seconds=settings.stale_seconds,
                         route_points=settings.route_points)
     client = TelegramClient(settings.token)
+    source = TeslaPollingSource(settings.tesla_vin, settings.tesla_token) if settings.tesla_token else None
+    next_vehicle_poll = utc_now()
     offset = store.status()["telegram_offset"]
     next_cleanup = utc_now()
     poll_after = next_cleanup
     while True:
         now = utc_now()
+        if source and now >= next_vehicle_poll and monitoring_active(store.monitor_day(), now):
+            poll_once(source, store, utc_now)
+            next_vehicle_poll = now + timedelta(seconds=60)
+        if source:
+            dispatch_warning(store, client, settings.chat_id, utc_now)
         dispatch_once(store, client, settings.chat_id, utc_now)
         if now >= next_cleanup:
             store.purge(now, settings.summary_days, settings.route_days)

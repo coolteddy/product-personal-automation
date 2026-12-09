@@ -10,6 +10,7 @@ from uuid import uuid4
 from .domain import NotificationPolicy, OperationalMode, TelemetrySample, VehicleState
 from .drive_history import detect_transition, distance_km, snapshot
 from .mode import recording_policy
+from .outage import warning_after_failed_poll
 from .telemetry import normalise
 
 SCHEMA = """
@@ -21,6 +22,16 @@ CREATE TABLE IF NOT EXISTS preferences (
     telegram_offset INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO preferences(id) VALUES (1);
+CREATE TABLE IF NOT EXISTS monitor (
+    id INTEGER PRIMARY KEY CHECK(id = 1),
+    enabled_day TEXT, failures INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO monitor(id) VALUES (1);
+CREATE TABLE IF NOT EXISTS outage_warnings (
+    id TEXT PRIMARY KEY, state TEXT NOT NULL, due TEXT NOT NULL,
+    expires TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0,
+    acknowledged INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, seen_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS drives (
     id TEXT PRIMARY KEY, started TEXT, ended TEXT, loan_started TEXT, monitoring_started TEXT,
@@ -79,6 +90,52 @@ class SQLiteStore:
         with self.transaction() as db:
             db.execute("UPDATE preferences SET telegram_offset=?", (offset,))
 
+    def monitor_day(self) -> str | None:
+        """Return the London date explicitly enabled by the operator."""
+        with self.transaction() as db:
+            return db.execute("SELECT enabled_day FROM monitor").fetchone()[0]
+
+    def set_monitor_day(self, day: str | None, event_id: str, now: datetime) -> None:
+        """Save a manual start or stop once for each Telegram command."""
+        with self.transaction() as db:
+            if db.execute("INSERT OR IGNORE INTO events VALUES (?, ?)", (event_id, now.isoformat())).rowcount:
+                db.execute("UPDATE monitor SET enabled_day=?", (day,))
+
+    def record_poll_health(self, fresh: bool, now: datetime) -> None:
+        """Track consecutive failures and enqueue an outage warning atomically."""
+        with self.transaction() as db:
+            if fresh:
+                db.execute("UPDATE monitor SET failures=0")
+                db.execute("DELETE FROM outage_warnings WHERE sent=0")
+                return
+            db.execute("UPDATE preferences SET latest='UNKNOWN'")
+            failures = db.execute("SELECT failures FROM monitor").fetchone()[0] + 1
+            db.execute("UPDATE monitor SET failures=?", (failures,))
+            stable = db.execute("SELECT stable FROM preferences").fetchone()[0]
+            warning = warning_after_failed_poll(VehicleState(stable) if stable else None, failures)
+            if warning is not None:
+                db.execute("INSERT INTO outage_warnings(id, state, due, expires) VALUES (?, ?, ?, ?)",
+                           (uuid4().hex, warning, now.isoformat(), (now + self.ttl).isoformat()))
+
+    def due_warning(self, now: datetime) -> dict | None:
+        """Read one unsent warning that remains within its delivery window."""
+        with self.transaction() as db:
+            row = db.execute("SELECT * FROM outage_warnings WHERE sent=0 AND due<=? AND expires>? "
+                             "ORDER BY due LIMIT 1", (now.isoformat(), now.isoformat())).fetchone()
+            return dict(row) if row else None
+
+    def update_warning(self, warning_id: str, due: datetime, sent: bool) -> None:
+        """Record a successful warning delivery or a transport retry."""
+        with self.transaction() as db:
+            db.execute("UPDATE outage_warnings SET due=?, sent=? WHERE id=?", (due.isoformat(), sent, warning_id))
+
+    def acknowledge_warning(self, warning_id: str) -> str:
+        """Acknowledge a delivered driving outage without scheduling reminders."""
+        with self.transaction() as db:
+            changed = db.execute("UPDATE outage_warnings SET acknowledged=1 "
+                                 "WHERE id=? AND sent=1 AND state='DRIVING'", (warning_id,)).rowcount
+            return "ACKNOWLEDGED" if changed else "UNAVAILABLE"
+
     def set_preferences(self, now: datetime, *, mode: OperationalMode | None = None,
                         recording: bool | None = None, event_id: str | None = None) -> str:
         """Apply a preference and preserve or promote an existing drive."""
@@ -107,7 +164,7 @@ class SQLiteStore:
                     return "Recording began mid-drive. Start details are unavailable."
             return "Preferences saved."
 
-    def process(self, sample: TelemetrySample, now: datetime) -> bool:
+    def process(self, sample: TelemetrySample, now: datetime, *, live: bool = False) -> bool:
         """Apply one new sample and commit its journey and alerts together."""
         sample = normalise(sample, now, self.stale_after)
         stamp = sample.observed_at.isoformat()
@@ -118,15 +175,17 @@ class SQLiteStore:
             if not db.execute("INSERT OR IGNORE INTO events VALUES (?, ?)",
                               (sample.event_id, now.isoformat())).rowcount:
                 return False
-            if sample.state == VehicleState.UNKNOWN:
-                db.execute("UPDATE preferences SET latest=?, observed_at=?", (sample.state, stamp))
+            drive = db.execute("SELECT * FROM drives WHERE ended IS NULL").fetchone()
+            if sample.state == VehicleState.UNKNOWN or (sample.in_gear_without_motion and not drive):
+                db.execute("UPDATE preferences SET latest=?, observed_at=?", (VehicleState.UNKNOWN, stamp))
                 return True
             changed = detect_transition(prefs["stable"], sample.state)
             db.execute("UPDATE preferences SET stable=?, latest=?, observed_at=?",
                        (sample.state, sample.state, stamp))
-            drive = db.execute("SELECT * FROM drives WHERE ended IS NULL").fetchone()
-            if changed and sample.state == VehicleState.DRIVING and not drive:
+            if (changed or live) and sample.state == VehicleState.DRIVING and not drive:
                 record, policy = recording_policy(OperationalMode(prefs["mode"]), bool(prefs["recording"]))
+                if live:
+                    record, policy = True, NotificationPolicy.START_AND_END_WITH_ACK
                 if record:
                     drive_id = uuid4().hex
                     loan = policy == NotificationPolicy.START_AND_END_WITH_ACK
@@ -137,14 +196,14 @@ class SQLiteStore:
                         self._alert(db, drive_id, "START", now)
                     drive = db.execute("SELECT * FROM drives WHERE id=?", (drive_id,)).fetchone()
             if drive and changed and sample.state == VehicleState.PARKED:
-                self._finish(db, drive, sample, now)
+                self._finish(db, drive, sample, now, live=live)
             if drive and sample.state == VehicleState.DRIVING and self.route_points and sample.latitude is not None:
                 db.execute("INSERT OR IGNORE INTO route_points VALUES (?, ?, ?, ?)",
                            (drive["id"], stamp, sample.latitude, sample.longitude))
             return True
 
     def _finish(self, db: sqlite3.Connection, drive: sqlite3.Row, sample: TelemetrySample,
-                now: datetime) -> None:
+                now: datetime, *, live: bool = False) -> None:
         """Store measured endpoints and create the Loan end alert if enabled."""
         start = json.loads(drive["start_data"] or "{}")
         duration = None
@@ -156,7 +215,7 @@ class SQLiteStore:
         if drive["notification"] == NotificationPolicy.START_AND_END_WITH_ACK:
             db.execute("UPDATE alerts SET status='SUPERSEDED' WHERE drive_id=? AND kind='START' AND status='ACTIVE'",
                        (drive["id"],))
-            self._alert(db, drive["id"], "END", now)
+            self._alert(db, drive["id"], "LIVE_END" if live else "END", now)
 
     def _alert(self, db: sqlite3.Connection, drive_id: str, kind: str, now: datetime) -> None:
         """Insert at most one notification of this kind for the drive."""
@@ -182,8 +241,9 @@ class SQLiteStore:
     def delivery(self, alert_id: str, due: datetime, failures: int, message_id: int | None) -> None:
         """Reschedule a send without reopening a terminal alert."""
         with self.transaction() as db:
-            db.execute("UPDATE alerts SET due=?, failures=?, message_id=COALESCE(?, message_id) "
-                       "WHERE id=? AND status='ACTIVE'", (due.isoformat(), failures, message_id, alert_id))
+            db.execute("UPDATE alerts SET due=?, failures=?, message_id=COALESCE(?, message_id), "
+                       "status=CASE WHEN kind='LIVE_END' AND ? IS NOT NULL THEN 'DELIVERED' ELSE status END "
+                       "WHERE id=? AND status='ACTIVE'", (due.isoformat(), failures, message_id, message_id, alert_id))
 
     def acknowledge(self, alert_id: str, now: datetime) -> str:
         """Acknowledge idempotently and return the current status."""
@@ -197,6 +257,7 @@ class SQLiteStore:
     def purge(self, now: datetime, summary_days: int, route_days: int) -> None:
         """Remove one batch of eligible summaries, points and old dedupe IDs."""
         with self.transaction() as db:
+            db.execute("DELETE FROM outage_warnings WHERE expires<?", ((now - timedelta(days=2)).isoformat(),))
             db.execute("DELETE FROM route_points WHERE rowid IN (SELECT route_points.rowid "
                        "FROM route_points JOIN drives ON drives.id=drive_id WHERE ended IS NOT NULL "
                        "AND route_points.observed_at<? LIMIT 500)",

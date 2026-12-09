@@ -40,12 +40,34 @@ def dispatch_once(store: SQLiteStore, client: TelegramClient, chat_id: int, cloc
         return
     alert = alerts[0]
     try:
-        result = client.call("sendMessage", chat_id=chat_id, text=format_alert(alert),
-                             reply_markup={"inline_keyboard": [[{"text": "Acknowledge",
-                                 "callback_data": f"ack:v1:{alert['id']}"}]]})
+        payload = {}
+        if alert["kind"] != "LIVE_END":
+            payload["reply_markup"] = {"inline_keyboard": [[{"text": "Acknowledge",
+                "callback_data": f"ack:v1:{alert['id']}"}]]}
+        result = client.call("sendMessage", chat_id=chat_id, text=format_alert(alert), **payload)
     except TelegramError as error:
         failures = alert["failures"] + 1
         delay = max(min(60, 5 * 2 ** min(failures - 1, 4)), error.retry_after)
         store.delivery(alert["id"], clock() + timedelta(seconds=delay), failures, None)
         return
     store.delivery(alert["id"], clock() + timedelta(seconds=60), 0, result["message_id"])
+
+
+def dispatch_warning(store: SQLiteStore, client: TelegramClient, chat_id: int, clock) -> None:
+    """Deliver one outage warning without scheduling acknowledgement reminders."""
+    warning = store.due_warning(clock())
+    if warning is None:
+        return
+    payload = {}
+    if warning["state"] == "DRIVING":
+        text = "Lost contact during a drive. The journey stays open."
+        payload["reply_markup"] = {"inline_keyboard": [[{"text": "Acknowledge",
+            "callback_data": f"outage:v1:{warning['id']}"}]]}
+    else:
+        text = "Vehicle status unavailable. Last seen parked. Check the Tesla app."
+    try:
+        client.call("sendMessage", chat_id=chat_id, text=text, **payload)
+    except TelegramError as error:
+        store.update_warning(warning["id"], clock() + timedelta(seconds=max(60, error.retry_after)), False)
+    else:
+        store.update_warning(warning["id"], clock(), True)

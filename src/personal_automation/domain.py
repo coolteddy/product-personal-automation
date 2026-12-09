@@ -36,3 +36,4 @@ class TelemetrySample:
     longitude: float | None = None
     odometer_km: float | None = None
     battery_percent: float | None = None
+    in_gear_without_motion: bool = False

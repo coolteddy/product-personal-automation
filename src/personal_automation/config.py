@@ -18,6 +18,8 @@ class Settings:
     summary_days: int
     route_days: int
     route_points: bool
+    tesla_token: str = field(default="", repr=False)
+    tesla_vin: str = field(default="", repr=False)
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -35,8 +37,15 @@ class Settings:
             raise ValueError("Check Telegram IDs and positive telemetry/retention settings")
         if route > summary or points not in {"on", "off"}:
             raise ValueError("Check route retention and RECORD_ROUTE_POINTS")
-        return cls(token, user_id, chat_id, Path(os.getenv("DATABASE_PATH", "data/automation.sqlite3")),
-                   stale, summary, route, points == "on")
+        tesla_token = os.getenv("TESLA_ACCESS_TOKEN", "").strip()
+        vin = os.getenv("TESLA_VIN", "").strip().upper()
+        if bool(tesla_token) != bool(vin) or (vin and not re.fullmatch(r"[A-HJ-NPR-Z0-9]{17}", vin)):
+            raise ValueError("Set TESLA_ACCESS_TOKEN and a valid TESLA_VIN together")
+        default_db = "data/tesla.sqlite3" if vin else "data/automation.sqlite3"
+        path = Path(os.getenv("DATABASE_PATH", default_db))
+        if vin and path.name == "automation.sqlite3":
+            path = path.with_name("tesla.sqlite3")
+        return cls(token, user_id, chat_id, path, stale, summary, route, points == "on", tesla_token, vin)
 
 
 def integer_setting(name: str, default: str = "") -> int:

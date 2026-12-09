@@ -323,6 +323,32 @@ require complete behavioural coverage.
 Telegram remains the monitoring notification channel. Android, Pixel Watch,
 and Google Nest remain in the backlog.
 
+### Phase 2 polling trial
+
+- Poll Tesla from OCI every 60 seconds during 09:00–18:00 Europe/London after
+  an authorised `/monitor on`. Monitoring is off by default. `/monitor off`
+  stops the session early, and an enabled date never rolls over to the next
+  day. Avoid wake commands.
+  Measure movement-alert latency against a two-minute target. Polling can
+  miss brief movement between checks or during an outage.
+- Alert on the first fresh reading that confirms movement. Keep the existing
+  acknowledgement and reminders for the drive-start alert. A stop in traffic
+  leaves the journey open. A fresh Park reading closes it and sends one summary.
+- After two consecutive failed or stale polls, send one outage warning based
+  on the last reliable state:
+  - Parked: say the app cannot get fresh vehicle data and suggest checking
+    the Tesla app.
+  - Driving: say contact was lost during the drive and include an Acknowledge
+    button. Keep the journey open.
+- Send no repeat outage warnings while the same outage continues. A fresh
+  reading clears the outage. If the car is still driving, continue tracking the
+  same journey without another start alert. If it is parked, close the journey
+  and send the summary using the observed timestamps.
+- Verify both outage cases, recovery to Driving or Park, and a restart during
+  an outage. A restart must preserve the open journey and avoid sending a
+  duplicate outage warning. Keep the data-source interface open to Fleet
+  Telemetry later.
+
 ### Outside the current Phase 1 scope
 
 - Real Tesla ingestion, VIN/vehicle ID, OAuth, virtual keys, command signing,

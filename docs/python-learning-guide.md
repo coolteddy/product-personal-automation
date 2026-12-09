@@ -1,5 +1,34 @@
 # Python Learning Guide
 
+## Phase 2 polling trial
+
+[`VehicleSource.read()`](../src/personal_automation/vehicle_source.py) defines
+the input contract. It returns a timestamped `TelemetrySample` or `None`
+when data is unavailable. `TeslaPollingSource` implements it with one
+read-only HTTPS request. A future streaming adapter can feed timestamped
+samples into the same drive tracker and manage its own connection health.
+
+[`monitoring_active()` and `poll_once()`](../src/personal_automation/polling.py)
+check the London date and time and process one observation. An authorised
+`/monitor on` enables today's session before 18:00, and `/monitor off`
+stops it. A warning queued during monitoring can still be delivered afterward.
+A timeout or stale sample counts as a failure. A fresh reading in Drive or
+Reverse without confirmed motion preserves an open journey, but starting a
+journey requires a nonzero speed reading.
+
+[`warning_after_failed_poll()`](../src/personal_automation/outage.py) returns
+the last reliable state only at failure two. SQLite commits the failure count
+and queued warning together. A fresh reading resets the failure count.
+See the [polling tests](../tests/test_polling.py) for a failed poll followed by
+fresh Park, warning deduplication across a restart, and a single end summary.
+
+The trial uses an existing Tesla user access token and VIN supplied privately
+as `TESLA_ACCESS_TOKEN` and `TESLA_VIN`. Refresh-token support and a live
+vehicle test are pending. Live sessions record monitored journeys and use a
+separate default database, `data/tesla.sqlite3` or `/data/tesla.sqlite3` in
+the container. A Telegram send and its database update are separate, so a
+crash between them can duplicate a delivered message.
+
 ## Read the Phase 1 implementation
 
 After [installing the project](../README.md#quick-start), run `python -m personal_automation`. For a live manual mock session,
