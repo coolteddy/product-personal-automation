@@ -2,7 +2,8 @@
 
 ## Current status and boundary
 
-The Python service runs locally. The container and OCI sections document planned deployment work.
+Release `v0.1.1` was deployed manually and smoke-tested on OCI ARM64 with
+mock vehicle data. Automated deployment remains planned.
 
 ## Portability target
 
@@ -85,6 +86,33 @@ must grant the runtime user access only to the chosen project/data directory.
 The deployment should not require privileged containers or host networking.
 
 ### OCI ARM64
+
+For the manual deployment, use `compose.release.yaml` and a private `.env`
+with the Telegram settings and `AUTOMATION_IMAGE_TAG=v0.1.1`.
+Run these commands from the OCI checkout:
+
+```sh
+sudo docker compose -f compose.release.yaml config --images
+sudo docker compose -f compose.release.yaml pull
+sudo docker compose -f compose.release.yaml up -d --pull never
+sudo docker compose -f compose.release.yaml ps
+```
+
+`config --images` shows the selected image. `pull` downloads it, and `up -d`
+starts it in the background. `--pull never` uses the image just downloaded.
+If another machine uses the same Telegram token, stop that instance after
+the pull and before `up` so only one instance polls Telegram.
+
+The OCI smoke test verified `/status`, a Loan Mode start and end alert, a
+reminder about a minute later, and acknowledgement from the reminder.
+On a fresh database, send `/mock parked` before `/mock driving` to establish
+the parked baseline. After the test, send `/mode normal`.
+
+To stop the service while keeping SQLite, run
+`sudo docker compose -f compose.release.yaml stop automation`. For an image
+rollback, choose the previous tag in `.env`, then repeat the pull and start
+commands under the same Compose project. Check database compatibility before
+rolling back across a schema change.
 
 Deployment is an approval-gated manual action after multi-platform validation.
 The expected topology is one Compose service on the existing ARM64 VM with only
