@@ -29,6 +29,24 @@ class Source:
         return self.sample
 
 
+@pytest.mark.parametrize(("ahead", "accepted"), [(1.8, True), (5, True), (6, False)])
+def test_poll_timestamp_ahead(tmp_path, ahead, accepted):
+    """Clamp small clock differences and reject readings beyond the tolerance."""
+    store = SQLiteStore(tmp_path / "history.db")
+    source = Source()
+    source.sample = TelemetrySample(
+        "moving", NOW + timedelta(seconds=ahead), VehicleState.DRIVING,
+    )
+    poll_once(source, store, lambda: NOW)
+    alerts = store.due(NOW)
+    if accepted:
+        alert, = alerts
+        assert alert["started"] == NOW.isoformat()
+    else:
+        assert not alerts
+        assert store.status()["latest"] == "UNKNOWN"
+
+
 def test_manual_monitoring(tmp_path):
     """Require explicit activation, respect London hours and allow early stop."""
     path = tmp_path / "history.db"

@@ -1,12 +1,14 @@
 """Schedule explicitly enabled polling and pass observations to storage."""
 
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .database import SQLiteStore
 from .vehicle_source import VehicleSource
 
 LONDON = ZoneInfo("Europe/London")
+FUTURE_TOLERANCE = timedelta(seconds=5)
 
 
 def london_day(now: datetime) -> str:
@@ -24,8 +26,11 @@ def poll_once(source: VehicleSource, store: SQLiteStore, clock) -> None:
     sample = source.read()
     now = clock()
     if (sample is None or sample.observed_at.utcoffset() is None
-            or sample.observed_at > now or now - sample.observed_at >= store.stale_after):
+            or sample.observed_at - now > FUTURE_TOLERANCE
+            or now - sample.observed_at >= store.stale_after):
         store.record_poll_health(False, now)
         return
+    if sample.observed_at > now:
+        sample = replace(sample, observed_at=now)
     store.record_poll_health(True, now)
     store.process(sample, now, live=True)
