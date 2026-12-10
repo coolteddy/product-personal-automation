@@ -58,6 +58,8 @@ a successful send.
 | Module | Responsibility |
 |---|---|
 | `config.py` | `Settings.from_env()` reads private runtime settings. |
+| `tesla_auth.py` | `TeslaTokenManager` renews access and atomically persists rotated credentials beside the database. |
+| `vehicle_source.py`, `polling.py` | Read vehicle data through the source boundary and distinguish authentication failure from missing telemetry. |
 | `domain.py`, `telemetry.py` | Define and normalise typed mock samples. Stale input becomes `UNKNOWN`. |
 | `drive_history.py`, `mode.py` | Compare stable states, calculate distance and choose recording and notification policy. |
 | `database.py` | `SQLiteStore` owns transactions, preferences, event deduplication, drives, alerts and retention. |
@@ -71,6 +73,21 @@ dedupe metadata in `events`, and recorded history in `drives` and optional
 `route_points`. The `alerts` table holds current delivery metadata. Each
 sample commits state, journey changes and queued alerts together. The store
 reopens the database after a restart and resumes pending work.
+
+For the Phase 2 source, the `authentication` table separately stores the last
+authentication outcome and one pending warning per incident. This additive
+table is created for existing version-1 databases without changing journey
+tables. The refresh token itself is never stored in journey rows: its private
+file shares the persistent volume. Env bootstrap fingerprints prevent an
+unchanged old env configuration from overwriting newer rotated credentials.
+Monitoring off makes no Tesla requests, including renewal; queued Telegram
+delivery remains active. See [ADR-0005](decisions/0005-tesla-token-lifecycle.md)
+for storage, restart and single-worker tradeoffs.
+
+If a temporary renewal incident escalates to an action-required login failure,
+one follow-up is queued. An additive `action_queued` column prevents repeatedly
+rearming it across restarts or intermediate failure states; authentication
+recovery resets this marker.
 
 An authorised mode change can promote an open recorded drive in the same
 transaction that saves the preference. The end alert uses the original start.

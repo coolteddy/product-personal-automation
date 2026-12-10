@@ -71,3 +71,27 @@ def dispatch_warning(store: SQLiteStore, client: TelegramClient, chat_id: int, c
         store.update_warning(warning["id"], clock() + timedelta(seconds=max(60, error.retry_after)), False)
     else:
         store.update_warning(warning["id"], clock(), True)
+
+
+def dispatch_authentication(store: SQLiteStore, client: TelegramClient, chat_id: int, clock) -> None:
+    """Send one durable authentication warning, including after monitoring is stopped."""
+    warning = store.authentication_status()
+    if warning["sent"] or warning["due"] is None or warning["due"] > clock().isoformat():
+        return
+    messages = {
+        "action_required": "Tesla authentication failed. Monitoring cannot receive fresh vehicle data. "
+                           "Renew Tesla authorisation to restore access.",
+        "retrying": "Tesla token renewal is temporarily unavailable. Monitoring cannot receive fresh "
+                    "vehicle data. The app will retry automatically.",
+        "storage_error": "Tesla credential storage is unavailable. Monitoring cannot receive fresh "
+                         "vehicle data. Check the private token file and storage permissions.",
+    }
+    text = messages.get(warning["status"])
+    if text is None:
+        return
+    try:
+        client.call("sendMessage", chat_id=chat_id, text=text)
+    except TelegramError as error:
+        store.authentication_delivery(clock() + timedelta(seconds=max(60, error.retry_after)), False)
+    else:
+        store.authentication_delivery(clock(), True)

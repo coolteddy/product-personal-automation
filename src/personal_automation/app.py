@@ -6,13 +6,14 @@ from datetime import UTC, datetime, timedelta
 from time import sleep
 from typing import Any
 
-from .alerting import dispatch_once, dispatch_warning
+from .alerting import dispatch_authentication, dispatch_once, dispatch_warning
 from .config import Settings
 from .database import SQLiteStore
 from .domain import OperationalMode, VehicleState
 from .mock_source import mock_sample
 from .polling import poll_once
 from .telegram import TelegramClient, TelegramError
+from .tesla_auth import TeslaTokenManager
 from .vehicle_source import TeslaPollingSource
 
 LOG = logging.getLogger(__name__)
@@ -80,6 +81,13 @@ def handle_update(update: dict, store: SQLiteStore, client: TelegramClient,
         if settings.tesla_token:
             active = store.monitoring_enabled()
             response += f"\nTesla polling: {'on' if active else 'off'}"
+            authentication = store.authentication_status()["status"]
+            descriptions = {"unchecked": "not checked", "ok": "last request accepted",
+                            "action_required": "action required", "retrying": "renewal retry pending",
+                            "storage_error": "credential storage unavailable"}
+            response += f"\nTesla authentication: {descriptions[authentication]}"
+            fresh = latest != VehicleState.UNKNOWN
+            response += f"\nFresh vehicle data: {'available' if active and fresh else 'unavailable'}"
     elif words in (["/monitor", "on"], ["/monitor", "off"]):
         if not settings.tesla_token:
             response = "Tesla polling is not configured."
@@ -117,7 +125,12 @@ def run(settings: Settings) -> None:
     store = SQLiteStore(settings.database, stale_seconds=settings.stale_seconds,
                         route_points=settings.route_points)
     client = TelegramClient(settings.token)
-    source = TeslaPollingSource(settings.tesla_vin, settings.tesla_token) if settings.tesla_token else None
+    source = None
+    if settings.tesla_token:
+        auth = TeslaTokenManager(settings.database.with_name("tesla-tokens.json"), settings.tesla_vin,
+                                 settings.tesla_client_id, settings.tesla_token,
+                                 settings.tesla_refresh_token, settings.tesla_expires_at)
+        source = TeslaPollingSource(settings.tesla_vin, settings.tesla_token, auth)
     next_vehicle_poll = utc_now()
     offset = store.status()["telegram_offset"]
     next_cleanup = utc_now()
@@ -128,6 +141,7 @@ def run(settings: Settings) -> None:
             poll_once(source, store, utc_now)
             next_vehicle_poll = now + timedelta(seconds=60)
         if source:
+            dispatch_authentication(store, client, settings.chat_id, utc_now)
             dispatch_warning(store, client, settings.chat_id, utc_now)
         dispatch_once(store, client, settings.chat_id, utc_now)
         if now >= next_cleanup:

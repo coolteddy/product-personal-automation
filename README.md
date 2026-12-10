@@ -20,6 +20,19 @@ mypy
 
 See the [learning guide](docs/python-learning-guide.md) for the Python walkthrough.
 
+## Optional Phase 2 Tesla polling
+
+The source also supports manually enabled European Fleet API polling through
+`/monitor on` and `/monitor off`. Renewable credentials are obtained with
+`scripts/tesla-authorize.py` and supplied privately; the app renews access during
+enabled monitoring and preserves rotated tokens on the data volume. `/status`
+reports authentication health separately from the monitoring switch. An
+authentication failure queues one Telegram warning even without a known vehicle
+state. A temporary renewal failure that becomes action-required sends one
+follow-up asking you to renew authorisation. See the [setup and renewal instructions](docs/deployment.md#authorise-tesla-credentials-on-the-development-machine).
+Use a release containing this change before relying on automatic renewal;
+v0.2.1 does not provide it. Public CI uses invented data and never contacts Tesla.
+
 ## Run a published release
 
 Copy [`.env.example`](.env.example) to `.env` if you haven't created one yet.

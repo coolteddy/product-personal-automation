@@ -3,6 +3,7 @@
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 
 
@@ -20,6 +21,9 @@ class Settings:
     route_points: bool
     tesla_token: str = field(default="", repr=False)
     tesla_vin: str = field(default="", repr=False)
+    tesla_client_id: str = field(default="", repr=False)
+    tesla_refresh_token: str = field(default="", repr=False)
+    tesla_expires_at: datetime | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -45,7 +49,22 @@ class Settings:
         path = Path(os.getenv("DATABASE_PATH", default_db))
         if vin and path.name == "automation.sqlite3":
             path = path.with_name("tesla.sqlite3")
-        return cls(token, user_id, chat_id, path, stale, summary, route, points == "on", tesla_token, vin)
+        client_id = os.getenv("TESLA_CLIENT_ID", "").strip()
+        refresh = os.getenv("TESLA_REFRESH_TOKEN", "").strip()
+        expiry_text = os.getenv("TESLA_TOKEN_EXPIRES_AT", "").strip()
+        expires = None
+        if client_id or refresh or expiry_text:
+            try:
+                expires = datetime.fromisoformat(expiry_text)
+                if (not tesla_token or not re.fullmatch(r"[A-Za-z0-9_-]+", client_id)
+                        or not re.fullmatch(r"[A-Za-z0-9._~+/=-]+", refresh)
+                        or expires.utcoffset() is None):
+                    raise ValueError
+            except ValueError:
+                raise ValueError("Set TESLA_CLIENT_ID, TESLA_REFRESH_TOKEN and an aware "
+                                 "TESLA_TOKEN_EXPIRES_AT together with Tesla access settings") from None
+        return cls(token, user_id, chat_id, path, stale, summary, route, points == "on", tesla_token, vin,
+                   client_id, refresh, expires)
 
 
 def integer_setting(name: str, default: str = "") -> int:

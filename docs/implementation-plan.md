@@ -325,6 +325,14 @@ and Google Nest remain in the backlog.
 
 ### Phase 2 polling trial
 
+Access-token expiry exposed a monitoring gap during the live trial. The approved
+follow-up adds renewable credentials, private persistent token rotation,
+authentication status and one durable warning per incident. This is implemented
+in the current worktree; independent review, a release, deployment and live
+refresh verification remain checkpoints before relying on it on OCI. See
+[ADR-0005](decisions/0005-tesla-token-lifecycle.md) and the
+[deployment guide](deployment.md#authorise-tesla-credentials-on-the-development-machine).
+
 - Poll Tesla from OCI every 60 seconds after an authorised `/monitor on`.
   Monitoring is off by default and stays enabled across midnight and service
   restarts until `/monitor off`. Avoid wake commands.

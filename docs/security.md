@@ -13,6 +13,19 @@ exists in Phase 1.
 
 ## Assets and sensitive data
 
+Phase 2 adds private Tesla VIN/access configuration and optional renewable OAuth
+credentials. `scripts/tesla-authorize.py` obtains tokens through browser consent;
+the client secret is used only during the initial exchange and is not stored.
+Refresh grants need the client ID and refresh token. Runtime rotations are kept
+in a mode-0600 `tesla-tokens.json` file beside the database on its private volume.
+This file is plaintext and grants account access: restrict host/backup access,
+keep it outside Git/image contexts, and never print it for troubleshooting.
+The stored bootstrap fingerprint detects env changes; it does not encrypt tokens.
+Only one app instance may rotate these credentials. Private errors and Telegram
+warnings contain fixed categories, never Tesla response bodies or request URLs.
+Token expiry parsed from legacy JWTs is an unverified scheduling hint, not
+signature verification or proof of access.
+
 | Asset | Sensitivity | Storage policy |
 |---|---|---|
 | Telegram bot token | Secret credential | runtime environment/approved secret store only; never log or commit |

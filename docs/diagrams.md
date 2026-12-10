@@ -4,6 +4,37 @@ These diagrams capture the conceptual design. See [Architecture](architecture.md
 
 ## Component architecture
 
+### Phase 2 credential lifecycle
+
+```mermaid
+flowchart TD
+    Gate{Manual monitoring on?}
+    Gate -->|No| Idle[No Tesla requests or token renewal]
+    Gate -->|Yes| Load[Load saved rotations or bootstrap from private env]
+    Load --> Due{Access expires within 60 seconds?}
+    Due -->|Yes| Renew[Tesla refresh grant]
+    Due -->|No| Read[Read vehicle data]
+    Renew -->|Both replacement tokens| Save[Atomically save private token file]
+    Save --> Read
+    Read -->|First HTTP 401| RenewOnce[Refresh and retry vehicle once]
+    RenewOnce -->|Accepted| Fresh[Process observed state]
+    Read -->|Accepted| Fresh
+    Renew -->|Rejected or unavailable| Failure[Record authentication incident in SQLite]
+    Save -->|Write failure| Failure
+    RenewOnce -->|Still rejected or unavailable| Failure
+    Load -->|Damaged storage| Failure
+    Failure --> Status[Show auth failure in status; keep open journey]
+    Failure --> Warning[Incident warning and at most one login escalation follow-up]
+    Warning -->|Telegram unavailable| Retry[Retry delivery even after monitoring off]
+```
+
+Vehicle data and tokens are never fabricated during failure. An authenticated
+vehicle response clears an authentication incident; stale/missing drive data
+still uses the separate telemetry-outage policy. See
+[ADR-0005](decisions/0005-tesla-token-lifecycle.md) for crash and storage limits.
+
+### Phase 1 mock components
+
 ```mermaid
 flowchart LR
     User[Authorised Telegram user]

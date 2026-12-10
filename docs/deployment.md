@@ -157,6 +157,74 @@ Schema migrations will be forward-only in normal operation. Application rollback
 across an incompatible migration requires restoring the matching backup; the
 service must refuse an unknown newer schema instead of guessing.
 
+## Authorise Tesla credentials on the development machine
+
+Run the reusable helper in the repository on your Mac, where browser consent
+is available:
+
+```sh
+python3 scripts/tesla-authorize.py --save-env .env
+```
+
+The helper uses the already registered `http://localhost:8765/callback` URL.
+After consent, the browser may show a connection error because no local server
+is running. Copy the complete callback URL into the helper's hidden prompt.
+Do not paste it into chat. This helper stores the VIN, client ID, access token,
+refresh token and UTC expiry in the existing private `.env` file with mode 0600.
+It preserves other settings, does not save the client secret, and makes no
+vehicle request. The domain registration and public key do not change.
+
+The updated application renews access using `TESLA_CLIENT_ID`,
+`TESLA_REFRESH_TOKEN` and `TESLA_TOKEN_EXPIRES_AT`; supply all three together.
+This feature must be released and deployed before relying on it: the previously
+deployed v0.2.1 image does not refresh tokens. Updating `.env` requires recreating the container for its environment
+to change; a plain container restart retains the old environment. Transfer
+credentials privately over SSH and preserve OCI-specific settings such as the
+release image tag. Review the transfer and recreation commands before deployment.
+
+Tesla's [token documentation](https://developer.tesla.com/docs/fleet-api/authentication/third-party-tokens)
+requires `offline_access` for a refresh token and saving the replacement refresh
+token after renewal. Renewal runs only while monitoring is on. The worker
+refreshes within one minute of expiry; enabling monitoring with expired access
+also triggers renewal. Temporary refresh failures pause vehicle reads and retry
+after at least 60 seconds, subject to numeric `Retry-After` up to one day.
+
+Rotated tokens are saved as mode 0600 in `tesla-tokens.json` beside the configured
+database (`/data/tesla-tokens.json` in Compose), on the existing persistent volume.
+The container user must be able to write that directory. Do not print or commit
+the file. It is plaintext credential storage: protect the host, volume and backups.
+One worker owns the refresh token; keep the Mac bot stopped while OCI uses it.
+
+The original `.env` bootstraps this store. On restart, unchanged bootstrap values
+reuse the rotated tokens. Deliberately changing the bootstrap authorisation
+values replaces saved credentials on the next enabled poll. Do not casually edit
+these values or restore an old token-file backup: it may contain consumed refresh
+tokens. A rejected refresh grant is remembered across restarts; reauthorise with
+the helper, privately update OCI's env settings, and recreate the container.
+
+If the token file is lost entirely, the app falls back to the `.env` bootstrap.
+After token rotation that bootstrap refresh token may already be consumed. If
+Tesla rejects it, fresh browser authorisation is needed; recreating the container
+with the same stale env values cannot restore access.
+
+`/status` distinguishes enabled polling from authentication health and fresh
+vehicle data. An authentication problem queues one durable Telegram warning,
+even without a known parked/driving state. If Telegram is unavailable, delivery
+retries continue after `/monitor off`. A successful authenticated vehicle response
+clears the incident. If an already notified temporary renewal failure becomes
+an action-required login failure, one follow-up asks you to renew authorisation.
+The persistent escalation marker prevents further follow-ups during that incident,
+including after restarts or intermediate failure-state changes. Failed Telegram
+delivery still retries. Open drives stay open until fresh Park data arrives.
+
+If credential storage is damaged or unwritable, inspect permissions without
+printing its contents and correct the storage problem. For an irrecoverably
+damaged token file, stop the service, obtain new authorisation, privately replace
+the bootstrap settings and remove the damaged credential file only after approval.
+An interrupted rotation between Tesla's response and disk persistence may also
+require fresh authorisation. Normal application rollback to v0.2.1 loses automatic
+refresh; it cannot use the newer tokens stored in this file.
+
 ## Observability and limitations
 
 Container running/healthy does not prove that Telegram delivery succeeds or

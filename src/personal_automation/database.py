@@ -27,6 +27,12 @@ CREATE TABLE IF NOT EXISTS monitor (
     enabled_day TEXT, failures INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO monitor(id) VALUES (1);
+CREATE TABLE IF NOT EXISTS authentication (
+    id INTEGER PRIMARY KEY CHECK(id = 1), status TEXT NOT NULL DEFAULT 'unchecked',
+    due TEXT, sent INTEGER NOT NULL DEFAULT 0,
+    action_queued INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO authentication(id) VALUES (1);
 CREATE TABLE IF NOT EXISTS outage_warnings (
     id TEXT PRIMARY KEY, state TEXT NOT NULL, due TEXT NOT NULL,
     expires TEXT NOT NULL, sent INTEGER NOT NULL DEFAULT 0,
@@ -70,6 +76,9 @@ class SQLiteStore:
             if db.execute("PRAGMA user_version").fetchone()[0] not in (0, 1):
                 raise ValueError("Unsupported database schema version")
             db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nPRAGMA user_version=1; COMMIT;")
+            columns = {row[1] for row in db.execute("PRAGMA table_info(authentication)")}
+            if "action_queued" not in columns:
+                db.execute("ALTER TABLE authentication ADD COLUMN action_queued INTEGER NOT NULL DEFAULT 0")
 
     @contextmanager
     def transaction(self):
@@ -94,6 +103,37 @@ class SQLiteStore:
         """Read the manual setting, ignoring legacy date-based sessions."""
         with self.transaction() as db:
             return db.execute("SELECT enabled_day FROM monitor").fetchone()[0] == "manual"
+
+    def authentication_status(self) -> dict:
+        """Read the last authentication result and durable warning delivery state."""
+        with self.transaction() as db:
+            return dict(db.execute("SELECT * FROM authentication").fetchone())
+
+    def record_authentication(self, status: str, now: datetime) -> None:
+        """Queue an incident warning and at most one escalation requiring new login."""
+        if status not in {"ok", "action_required", "retrying", "storage_error"}:
+            raise ValueError("Invalid authentication status")
+        with self.transaction() as db:
+            previous = db.execute("SELECT status, action_queued FROM authentication").fetchone()
+            if status == "ok":
+                db.execute("UPDATE authentication SET status='ok', due=NULL, sent=0, action_queued=0")
+            else:
+                db.execute("UPDATE authentication SET status=?", (status,))
+                escalation = (previous["status"] == "retrying" and status == "action_required"
+                              and not previous["action_queued"])
+                if previous["status"] in {"ok", "unchecked"} or escalation:
+                    db.execute("UPDATE authentication SET due=?, sent=0", (now.isoformat(),))
+                if status == "action_required":
+                    db.execute("UPDATE authentication SET action_queued=1")
+                db.execute("UPDATE preferences SET latest='UNKNOWN'")
+                db.execute("UPDATE monitor SET failures=0")
+                db.execute("DELETE FROM outage_warnings WHERE sent=0")
+
+    def authentication_delivery(self, due: datetime, sent: bool) -> None:
+        """Record one warning send or retain it for a delayed Telegram retry."""
+        with self.transaction() as db:
+            db.execute("UPDATE authentication SET due=?, sent=? WHERE status NOT IN ('ok', 'unchecked')",
+                       (due.isoformat(), sent))
 
     def set_monitoring(self, enabled: bool, event_id: str, now: datetime) -> None:
         """Save a manual start or stop once for each Telegram command."""
